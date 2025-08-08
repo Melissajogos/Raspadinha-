@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Raspadinha - 15 Quadros</title>
+  <style>
+    :root{--bg:#0f172a;--card:#111827;--accent:#f59e0b}
+    body{margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:linear-gradient(180deg,#071129 0%,#08192a 100%);color:#e6eef8;display:flex;flex-direction:column;align-items:center;padding:28px}
+    h1{margin:0 0 8px;font-size:20px}
+    .board{display:grid;grid-template-columns:repeat(5,140px);gap:14px}
+    .card{width:140px;height:180px;border-radius:12px;overflow:hidden;background:#0b1220;position:relative;box-shadow:0 6px 18px rgba(2,6,23,.6);cursor:pointer}
+    .label{position:absolute;left:8px;top:8px;background:rgba(0,0,0,.45);padding:6px 8px;border-radius:8px;font-size:12px}
+    .prize{position:absolute;right:8px;bottom:8px;background:linear-gradient(90deg,#fef3c7,#fee2b3);color:#111;padding:6px 8px;border-radius:8px;font-weight:700;font-size:12px}
+    canvas.scratch{display:block}
+    .controls{margin-top:18px;display:flex;gap:10px;align-items:center}
+    button{background:var(--accent);border:0;padding:10px 14px;border-radius:10px;font-weight:700;cursor:pointer}
+    .small{background:transparent;border:1px solid rgba(255,255,255,.08);padding:8px;border-radius:8px}
+    .status{margin-top:12px}
+    footer{margin-top:18px;color:#9fb0d6;font-size:13px}
+  </style>
+</head>
+<body>
+  <h1>Raspadinha — Ganhe doces! 🍬</h1>
+  <div class="board" id="board"></div>
+  <div class="controls">
+    <button id="reset">Novo Jogo</button>
+    <button id="instructions" class="small">Instruções</button>
+    <div style="margin-left:10px;color:#9fb0d6;font-size:14px">Prêmios: doces (cada vitória)</div>
+  </div>
+  <div class="status" id="status"></div>
+  <footer>Abra este arquivo no navegador. Para transformar em link: hospede no GitHub Pages ou Netlify.</footer>
+
+<script>
+// --- CONFIGURAÇÃO ---
+const TOTAL = 15; // quadros
+const WIN_COUNT = 3; // quantos vencedores por jogo (ajuste)
+const CARD_W = 140, CARD_H = 180;
+// imagens de exemplo (Unsplash queries) — use suas imagens substituindo as URLs
+const IMG_QUERIES = [
+  'doctor','nurse','engineer','architect','chef','teacher','programmer','electrician','plumber','designer','dentist','farmer','firefighter','mechanic','pharmacist'
+];
+
+// --- SONS (gerados via WebAudio para evitar dependências externas) ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+let ambientGain;
+function startAmbient(){
+  ambientGain = audioCtx.createGain();
+  ambientGain.gain.value = 0.02; // muito baixo
+  ambientGain.connect(audioCtx.destination);
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.value = 200;
+  const lfo = audioCtx.createOscillator();
+  lfo.frequency.value = 0.12;
+  const lfoGain = audioCtx.createGain();
+  lfoGain.gain.value = 80;
+  lfo.connect(lfoGain);
+  lfoGain.connect(osc.frequency);
+  osc.connect(ambientGain);
+  osc.start(); lfo.start();
+  // fade in
+  ambientGain.gain.linearRampToValueAtTime(0.02, audioCtx.currentTime + 1);
+}
+function stopAmbient(){ if(ambientGain) ambientGain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.5); }
+
+function playWin(){
+  const now = audioCtx.currentTime;
+  const g = audioCtx.createGain(); g.gain.value = 0.001; g.connect(audioCtx.destination);
+  const freqs = [880, 1320, 1760];
+  freqs.forEach((f,i)=>{
+    const o = audioCtx.createOscillator(); o.frequency.value = f; o.type='sine';
+    o.connect(g);
+    o.start(now + i*0.06);
+    o.stop(now + 0.5 + i*0.06);
+  });
+  g.gain.linearRampToValueAtTime(0.12, now + 0.02);
+  g.gain.linearRampToValueAtTime(0.0001, now + 0.9);
+}
+function playLose(){
+  const now = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(); o.type='square'; o.frequency.value = 180;
+  const g = audioCtx.createGain(); g.gain.value = 0.001; o.connect(g); g.connect(audioCtx.destination);
+  o.start(now); o.stop(now + 0.8);
+  g.gain.linearRampToValueAtTime(0.06, now + 0.02);
+  g.gain.linearRampToValueAtTime(0.0001, now + 0.8);
+}
+
+// --- JOGO ---
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const resetBtn = document.getElementById('reset');
+const instrBtn = document.getElementById('instructions');
+let cards = [];
+
+function shuffle(a){ for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];} }
+
+function createGame(){
+  cards = [];
+  boardEl.innerHTML = '';
+  // pick winning indexes
+  const indices = Array.from({length:TOTAL},(_,i)=>i);
+  shuffle(indices);
+  const winners = new Set(indices.slice(0,WIN_COUNT));
+
+  for(let i=0;i<TOTAL;i++){
+    const q = IMG_QUERIES[i % IMG_QUERIES.length];
+    const imgUrl = `https://source.unsplash.com/featured/${CARD_W}x${CARD_H}/?${encodeURIComponent(q)}`;
+    const isWinner = winners.has(i);
+    const el = buildCard(i,imgUrl,isWinner);
+    boardEl.appendChild(el.container);
+    cards.push({el,revealed:false,isWinner});
+  }
+  statusEl.textContent = `Raspe os cartões — ${WIN_COUNT} prêmios escondidos!`;
+}
+
+function buildCard(i,imgUrl,isWinner){
+  const container = document.createElement('div'); container.className='card';
+  const img = document.createElement('img'); img.src=imgUrl; img.alt='profissional'; img.style.width='100%'; img.style.height='100%'; img.style.objectFit='cover';
+  const label = document.createElement('div'); label.className='label'; label.textContent = `Profissional ${i+1}`;
+  const prize = document.createElement('div'); prize.className='prize'; prize.textContent = isWinner ? 'DOCE!' : '---';
+  const canvas = document.createElement('canvas'); canvas.width = CARD_W; canvas.height = CARD_H; canvas.className = 'scratch';
+  container.appendChild(img); container.appendChild(canvas); container.appendChild(label); container.appendChild(prize);
+
+  // draw gray overlay
+  const ctx = canvas.getContext('2d');
+  function paintOverlay(){
+    ctx.fillStyle = '#9ca3b3';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.globalCompositeOperation = 'destination-out';
+  }
+  paintOverlay();
+
+  let isDrawing = false;
+  function pointerDown(e){ e.preventDefault(); isDrawing=true; draw(e); }
+  function pointerUp(e){ isDrawing=false; checkReveal(); }
+  function draw(e){ if(!isDrawing) return; const rect = canvas.getBoundingClientRect(); const x = (e.touches?e.touches[0].clientX:e.clientX)-rect.left; const y = (e.touches?e.touches[0].clientY:e.clientY)-rect.top; ctx.beginPath(); ctx.arc(x*(canvas.width/rect.width), y*(canvas.height/rect.height), 16,0,Math.PI*2); ctx.fill(); }
+
+  canvas.addEventListener('pointerdown', (e)=>{ canvas.setPointerCapture(e.pointerId); pointerDown(e); });
+  canvas.addEventListener('pointermove', draw);
+  window.addEventListener('pointerup', pointerUp);
+
+  function checkReveal(){
+    // compute how much was scratched
+    const data = ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    let cleared = 0;
+    for(let p=3;p<data.length;p+=4){ if(data[p]===0) cleared++; }
+    const pct = cleared / (canvas.width*canvas.height);
+    if(pct>0.35){ // revelou o suficiente
+      canvas.remove();
+      container.classList.add('revealed');
+      if(isWinner) { playWin(); showToast('Você ganhou doces! 🎉'); }
+      else { playLose(); showToast('Não ganhou — tente outro!'); }
+      checkGameEnd();
+    }
+  }
+
+  return {container,canvas,img,label,prize};
+}
+
+function showToast(txt){ statusEl.textContent = txt; setTimeout(()=>{ statusEl.textContent = `Raspe os cartões — ${WIN_COUNT} prêmios escondidos!` },1800); }
+
+function checkGameEnd(){
+  const remaining = cards.filter(c=>!c.revealed && c.el.container.querySelector('canvas')).length;
+  const revealedWinners = cards.filter(c=>c.el.container.querySelector('canvas')===null && c.isWinner).length;
+  // mark revealed state
+  cards.forEach(c=>{ c.revealed = c.el.container.querySelector('canvas')===null; });
+  if(revealedWinners>=WIN_COUNT){ // all winners found
+    statusEl.textContent = `Parabéns! Todos os doces foram encontrados.`;
+  } else if(remaining===0){ statusEl.textContent = `Fim do jogo. Prêmios encontrados: ${revealedWinners}/${WIN_COUNT}`; }
+}
+
+resetBtn.addEventListener('click', ()=>{ // resume audio context on user gesture
+  if(audioCtx.state==='suspended') audioCtx.resume(); startAmbient(); createGame(); });
+instrBtn.addEventListener('click', ()=>{ alert('Raspe segurando e arrastando sobre um cartão (mouse ou toque). Há 15 quadros; alguns escondem "DOCE!"'); });
+
+// start
+if(audioCtx.state==='suspended'){ /* will start after first click */ }
+startAmbient(); createGame();
+
+</script>
+</body>
+</html>
